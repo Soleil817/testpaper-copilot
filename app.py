@@ -413,7 +413,6 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
 
   function applyScale() {
     stage.style.width = scale + '%';
-    zh.style.fontSize = (14 * scale / 100).toFixed(1) + 'px';
   }
 
   function onWheel(e) {
@@ -422,7 +421,6 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
     applyScale();
   }
   leftBox.addEventListener('wheel', onWheel, { passive: false });
-  rightBox.addEventListener('wheel', onWheel, { passive: false });
 
   function placeTip(ev) {
     const pad = 12;
@@ -461,8 +459,21 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
     el.addEventListener('mouseup', function () { pressed = false; });
   });
 
+  let syncing = false;
+  function sync(from, to) {
+    if (syncing) return;
+    syncing = true;
+    const denom = Math.max(1, from.scrollHeight - from.clientHeight);
+    const ratio = from.scrollTop / denom;
+    to.scrollTop = ratio * Math.max(0, to.scrollHeight - to.clientHeight);
+    syncing = false;
+  }
+  leftBox.addEventListener('scroll', function () { sync(leftBox, rightBox); });
+  rightBox.addEventListener('scroll', function () { sync(rightBox, leftBox); });
+
   leftBox.addEventListener('mousedown', function (e) {
     if (e.target !== leftBox && e.target.id !== 'stage' && e.target.tagName !== 'IMG') return;
+    if (e.target.tagName === 'IMG' && scale < 200) { scale = 200; applyScale(); }
     dragging = true;
     startX = e.clientX; startY = e.clientY;
     startLeft = leftBox.scrollLeft; startTop = leftBox.scrollTop;
