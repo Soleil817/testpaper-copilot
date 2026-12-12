@@ -396,8 +396,8 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
              style="width:100%;margin:0 0 6px 0;accent-color:#0F6E5E;display:none">
       <div id="rightBox" class="pane" style="height:__H__px;overflow:auto;
          border:1px solid #E3DCCB;border-radius:10px;background:#fff;padding:12px">
-      <div id="zh" style="position:relative;width:100%;__RATIO__;background:#fff;
-           transform-origin:top left">__ZH_PAGE__</div>
+      <div id="zh" style="width:100%;aspect-ratio:1/1.294;padding:34px 30px;box-sizing:border-box;background:#fff;box-shadow:0 2px 12px rgba(0,0,0,.08);border:1px solid #EDE6D6;border-radius:6px;font-size:15px;line-height:1.95;overflow:hidden;
+           transform-origin:top left">__ZH__</div>
       </div>
     </div>
   </div>
@@ -577,25 +577,8 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
 """
     zh_html = (page_zh or "").replace("&", "&amp;").replace("<", "&lt;")
 
-    # 译文页：每段贴回原文位置，看起来像原文的照片
     ratio = ""
     zh_page = zh_html
-    if page_wh and blocks and trans and any(trans):
-        pw, ph = page_wh
-        ratio = f"aspect-ratio: {pw:.4f} / {ph:.4f}"
-        base_h = float(height) * 0.92  # 页面在右栏里的基准高度
-        parts = []
-        for i, b in enumerate(blocks):
-            t = (trans[i] if i < len(trans) else "") or ""
-            t = t.replace("&", "&amp;").replace("<", "&lt;")
-            bh = max(0.004, (b["y1"] - b["y0"])) * base_h
-            fs = max(6.0, min(20.0, bh * 0.24))
-            parts.append(
-                f'<div style="position:absolute;left:{b["x0"]*100:.3f}%;top:{b["y0"]*100:.3f}%;'
-                f'width:{(b["x1"]-b["x0"])*100:.3f}%;height:{(b["y1"]-b["y0"])*100:.3f}%;'
-                f'font-size:{fs:.1f}px;line-height:1.25;overflow:hidden;color:#1D2B27">{t}</div>'
-            )
-        zh_page = "".join(parts)
     html = (tmpl.replace("__H__", str(height))
                 .replace("__B64__", b64)
                 .replace("__OVERLAYS__", "".join(overlays))
