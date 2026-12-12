@@ -227,7 +227,7 @@ def render_qa(api_key, chunks, top_k, compare, retrieval):
     )
     scoped = chunks if scope == "全部论文" else [c for c in chunks if c.file == scope]
 
-    if st.button("生成论文问题（3–4 个）", key="gen_questions"):
+    if st.button("生成论文问题", key="gen_questions"):
         if not api_key.strip():
             st.warning("左侧先填 DeepSeek API Key。")
         else:
@@ -380,11 +380,15 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
 
     tmpl = """<div style="font-family: sans-serif">
   <div style="display:flex;gap:12px;align-items:flex-start">
-    <div id="leftBox" class="pane" style="flex:1;height:__H__px;overflow:auto;
+    <div style="flex:1">
+      <input id="hscroll" type="range" min="0" max="0" value="0" step="1"
+             style="width:100%;margin:0 0 6px 0;accent-color:#0F6E5E">
+      <div id="leftBox" class="pane" style="height:__H__px;overflow:auto;
          border:1px solid #E3DCCB;border-radius:10px;background:#fff;padding:8px;cursor:grab">
       <div id="stage" style="position:relative;width:100%">
         <img id="pg" src="data:image/png;base64,__B64__" style="width:100%;display:block">
         __OVERLAYS__
+      </div>
       </div>
     </div>
     <div id="rightBox" class="pane" style="flex:1;height:__H__px;overflow:auto;
@@ -400,6 +404,10 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
     滚轮缩放：原文和译文一起放大　·　按住左图拖动平移　·　鼠标停在段落上看该段译文
   </div>
 </div>
+<style>
+  #leftBox { scrollbar-width: thin; }
+  #leftBox::-webkit-scrollbar:horizontal { height: 0; }
+</style>
 <script>
   const leftBox = document.getElementById('leftBox');
   const rightBox = document.getElementById('rightBox');
@@ -410,9 +418,12 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
   let scale = __START__;
   let dragging = false, startX = 0, startY = 0, startLeft = 0, startTop = 0;
   let pressed = false;
+  applyScale();
 
   function applyScale() {
     stage.style.width = scale + '%';
+    zh.style.fontSize = (14 * scale / 100).toFixed(1) + 'px';
+    setTimeout(updateBar, 30);
   }
 
   function onWheel(e) {
@@ -458,6 +469,18 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
     });
     el.addEventListener('mouseup', function () { pressed = false; });
   });
+
+  const hbar = document.getElementById('hscroll');
+  function updateBar() {
+    const max = Math.max(0, leftBox.scrollWidth - leftBox.clientWidth);
+    hbar.max = max;
+    hbar.value = Math.min(leftBox.scrollLeft, max);
+  }
+  hbar.addEventListener('input', function () {
+    leftBox.scrollLeft = Number(hbar.value);
+  });
+  leftBox.addEventListener('scroll', updateBar);
+  setTimeout(updateBar, 100);
 
   let syncing = false;
   function sync(from, to) {
@@ -603,16 +626,7 @@ def render_reader(api_key, pages):
     block_trans = bt.get((file, page, lang), [])
 
     if png:
-        zc1, zc2, zc3, _sp = st.columns([1, 1, 1, 4])
-        if zc1.button("放大", key="zoom_in"):
-            st.session_state["reader_scale"] = min(300, st.session_state.get("reader_scale", 100) + 50)
-        if zc2.button("缩小", key="zoom_out"):
-            st.session_state["reader_scale"] = max(50, st.session_state.get("reader_scale", 100) - 50)
-        if zc3.button("复位", key="zoom_reset"):
-            st.session_state["reader_scale"] = 100
-        cur_scale = st.session_state.get("reader_scale", 100)
-        _sp.caption(f"原文缩放 {cur_scale}%（双击左图可快速切换 100%/200%）")
-        reader_pane(png, blocks, block_trans, page_zh, height=780, scale=cur_scale)
+        reader_pane(png, blocks, block_trans, page_zh, height=780)
         st.caption(f"{file} · 第 {page} 页")
     else:
         st.info("这一页没有原始 PDF 图像。重新建立索引后会保存原始文件。")
