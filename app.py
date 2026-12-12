@@ -392,8 +392,6 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
       </div>
     </div>
     <div style="flex:1">
-      <input id="hscroll2" type="range" min="0" max="0" value="0" step="1"
-             style="width:100%;margin:0 0 6px 0;accent-color:#0F6E5E;display:none">
       <div id="rightBox" class="pane" style="height:__H__px;overflow:auto;
          border:1px solid #E3DCCB;border-radius:10px;background:#fff;padding:12px">
       <div id="zh" style="width:100%;aspect-ratio:1/1.294;padding:34px 30px;box-sizing:border-box;background:#fff;box-shadow:0 2px 12px rgba(0,0,0,.08);border:1px solid #EDE6D6;border-radius:6px;font-size:15px;line-height:1.95;overflow:hidden;
@@ -476,23 +474,14 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
   });
 
   const hbar = document.getElementById('hscroll');
-  const hbar2 = document.getElementById('hscroll2');
-
   function updateBar() {
-    [[leftBox, hbar], [rightBox, hbar2]].forEach(function (pair) {
-      const box = pair[0], bar = pair[1];
-      const max = Math.max(0, box.scrollWidth - box.clientWidth);
-      bar.max = max;
-      bar.value = Math.min(box.scrollLeft, max);
-      bar.style.display = max > 4 ? 'block' : 'none';
-    });
+    const max = Math.max(0, leftBox.scrollWidth - leftBox.clientWidth);
+    hbar.max = max;
+    hbar.value = Math.min(leftBox.scrollLeft, max);
+    hbar.style.display = max > 4 ? 'block' : 'none';
   }
-
-  [[leftBox, hbar], [rightBox, hbar2]].forEach(function (pair) {
-    const box = pair[0], bar = pair[1];
-    bar.addEventListener('input', function () { box.scrollLeft = Number(bar.value); });
-    box.addEventListener('scroll', updateBar);
-  });
+  hbar.addEventListener('input', function () { leftBox.scrollLeft = Number(hbar.value); });
+  leftBox.addEventListener('scroll', updateBar);
   setTimeout(updateBar, 100);
 
   let syncing = false;
@@ -523,38 +512,6 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
     lastX = e.clientX; lastY = e.clientY;
   });
   leftBox.addEventListener('mouseleave', function () { hasLast = false; });
-
-  rightBox.addEventListener('wheel', onWheel, { passive: false });
-
-  let panMode2 = false, lastX2 = 0, lastY2 = 0, hasLast2 = false;
-  rightBox.addEventListener('dblclick', function (e) {
-    e.preventDefault();
-    panMode2 = !panMode2;
-    hasLast2 = false;
-    rightBox.style.cursor = panMode2 ? 'move' : 'auto';
-    rightBox.style.outline = panMode2 ? '2px dashed #0F6E5E' : 'none';
-  });
-  rightBox.addEventListener('mousemove', function (e) {
-    if (!panMode2) return;
-    if (!hasLast2) { lastX2 = e.clientX; lastY2 = e.clientY; hasLast2 = true; return; }
-    rightBox.scrollLeft -= (e.clientX - lastX2);
-    rightBox.scrollTop -= (e.clientY - lastY2);
-    lastX2 = e.clientX; lastY2 = e.clientY;
-  });
-  rightBox.addEventListener('mouseleave', function () { hasLast2 = false; });
-
-  let dragging2 = false, sX2 = 0, sY2 = 0, sl2 = 0, st2 = 0;
-  rightBox.addEventListener('mousedown', function (e) {
-    dragging2 = true;
-    sX2 = e.clientX; sY2 = e.clientY;
-    sl2 = rightBox.scrollLeft; st2 = rightBox.scrollTop;
-  });
-  rightBox.addEventListener('mousemove', function (e) {
-    if (!dragging2 || panMode2) return;
-    rightBox.scrollLeft = sl2 - (e.clientX - sX2);
-    rightBox.scrollTop = st2 - (e.clientY - sY2);
-  });
-  window.addEventListener('mouseup', function () { dragging2 = false; });
 
   leftBox.addEventListener('mousedown', function (e) {
     if (e.target !== leftBox && e.target.id !== 'stage' && e.target.tagName !== 'IMG') return;
