@@ -1132,6 +1132,20 @@ def ask_deepseek_stream(api_key: str, question: str, chunks, compare: bool = Fal
         yield from iter_sse_content(resp.iter_lines(decode_unicode=True))
 
 
+def page_size(pdf_bytes: bytes, page_no: int):
+    """返回某页的 (宽, 高)，用于让译文页保持和原文一样的比例。"""
+    import fitz
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        if page_no < 1 or page_no > doc.page_count:
+            return (612.0, 792.0)
+        r = doc[page_no - 1].rect
+        return (float(r.width), float(r.height))
+    finally:
+        doc.close()
+
+
 def extract_blocks(pdf_bytes: bytes, page_no: int, min_chars: int = 18,
                    max_blocks: int = 40):
     """取某页的段落块与归一化坐标，供前端做"悬停出译文"的浮层。"""

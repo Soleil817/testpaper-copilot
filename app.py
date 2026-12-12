@@ -13,7 +13,7 @@ from core import (
     verify_answer, find_duplicate_groups, diff_versions, format_diff, expand_hits,
     arxiv_search, download_arxiv_pdf, render_page_png, search_multi, plan_related,
     load_history, record_history, with_first_page, rewrite_query, ensure_all_files,
-    expand_compare, suggest_questions, extract_blocks, translate_blocks, find_related,
+    expand_compare, suggest_questions, extract_blocks, translate_blocks, find_related, page_size,
 )
 from graph_utils import build_citation_svg
 
@@ -364,7 +364,7 @@ def render_qa(api_key, chunks, top_k, compare, retrieval):
             )
 
 
-def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 780, scale: int = 100):
+def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 780, scale: int = 100, page_wh=None):
     """左原文、右译文两个独立框；滚轮缩放时两边同步放大。"""
     b64 = base64.b64encode(png_bytes).decode("ascii")
     blocks = blocks or []
@@ -391,10 +391,14 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
       </div>
       </div>
     </div>
-    <div id="rightBox" class="pane" style="flex:1;height:__H__px;overflow:auto;
+    <div style="flex:1">
+      <input id="hscroll2" type="range" min="0" max="0" value="0" step="1"
+             style="width:100%;margin:0 0 6px 0;accent-color:#0F6E5E;display:none">
+      <div id="rightBox" class="pane" style="height:__H__px;overflow:auto;
          border:1px solid #E3DCCB;border-radius:10px;background:#fff;padding:12px">
-      <div id="zh" style="width:100%;font-size:14px;line-height:1.85;color:#1D2B27;transform-origin:top left;
-           white-space:pre-wrap">__ZH__</div>
+      <div id="zh" style="position:relative;width:100%;__RATIO__;background:#fff;
+           transform-origin:top left">__ZH_PAGE__</div>
+      </div>
     </div>
   </div>
   <div id="tip" style="position:fixed;display:none;max-width:420px;z-index:99;
@@ -472,16 +476,23 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
   });
 
   const hbar = document.getElementById('hscroll');
+  const hbar2 = document.getElementById('hscroll2');
+
   function updateBar() {
-    const max = Math.max(0, leftBox.scrollWidth - leftBox.clientWidth);
-    hbar.max = max;
-    hbar.value = Math.min(leftBox.scrollLeft, max);
-    hbar.style.display = max > 4 ? 'block' : 'none';
+    [[leftBox, hbar], [rightBox, hbar2]].forEach(function (pair) {
+      const box = pair[0], bar = pair[1];
+      const max = Math.max(0, box.scrollWidth - box.clientWidth);
+      bar.max = max;
+      bar.value = Math.min(box.scrollLeft, max);
+      bar.style.display = max > 4 ? 'block' : 'none';
+    });
   }
-  hbar.addEventListener('input', function () {
-    leftBox.scrollLeft = Number(hbar.value);
+
+  [[leftBox, hbar], [rightBox, hbar2]].forEach(function (pair) {
+    const box = pair[0], bar = pair[1];
+    bar.addEventListener('input', function () { box.scrollLeft = Number(bar.value); });
+    box.addEventListener('scroll', updateBar);
   });
-  leftBox.addEventListener('scroll', updateBar);
   setTimeout(updateBar, 100);
 
   let syncing = false;
@@ -513,6 +524,38 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
   });
   leftBox.addEventListener('mouseleave', function () { hasLast = false; });
 
+  rightBox.addEventListener('wheel', onWheel, { passive: false });
+
+  let panMode2 = false, lastX2 = 0, lastY2 = 0, hasLast2 = false;
+  rightBox.addEventListener('dblclick', function (e) {
+    e.preventDefault();
+    panMode2 = !panMode2;
+    hasLast2 = false;
+    rightBox.style.cursor = panMode2 ? 'move' : 'auto';
+    rightBox.style.outline = panMode2 ? '2px dashed #0F6E5E' : 'none';
+  });
+  rightBox.addEventListener('mousemove', function (e) {
+    if (!panMode2) return;
+    if (!hasLast2) { lastX2 = e.clientX; lastY2 = e.clientY; hasLast2 = true; return; }
+    rightBox.scrollLeft -= (e.clientX - lastX2);
+    rightBox.scrollTop -= (e.clientY - lastY2);
+    lastX2 = e.clientX; lastY2 = e.clientY;
+  });
+  rightBox.addEventListener('mouseleave', function () { hasLast2 = false; });
+
+  let dragging2 = false, sX2 = 0, sY2 = 0, sl2 = 0, st2 = 0;
+  rightBox.addEventListener('mousedown', function (e) {
+    dragging2 = true;
+    sX2 = e.clientX; sY2 = e.clientY;
+    sl2 = rightBox.scrollLeft; st2 = rightBox.scrollTop;
+  });
+  rightBox.addEventListener('mousemove', function (e) {
+    if (!dragging2 || panMode2) return;
+    rightBox.scrollLeft = sl2 - (e.clientX - sX2);
+    rightBox.scrollTop = st2 - (e.clientY - sY2);
+  });
+  window.addEventListener('mouseup', function () { dragging2 = false; });
+
   leftBox.addEventListener('mousedown', function (e) {
     if (e.target !== leftBox && e.target.id !== 'stage' && e.target.tagName !== 'IMG') return;
     if (e.target.tagName === 'IMG' && scale < 200) { scale = 200; applyScale(); }
@@ -533,10 +576,32 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
 </script>
 """
     zh_html = (page_zh or "").replace("&", "&amp;").replace("<", "&lt;")
+
+    # 译文页：每段贴回原文位置，看起来像原文的照片
+    ratio = ""
+    zh_page = zh_html
+    if page_wh and blocks and trans and any(trans):
+        pw, ph = page_wh
+        ratio = f"aspect-ratio: {pw:.4f} / {ph:.4f}"
+        base_h = float(height) * 0.92  # 页面在右栏里的基准高度
+        parts = []
+        for i, b in enumerate(blocks):
+            t = (trans[i] if i < len(trans) else "") or ""
+            t = t.replace("&", "&amp;").replace("<", "&lt;")
+            bh = max(0.004, (b["y1"] - b["y0"])) * base_h
+            fs = max(6.0, min(20.0, bh * 0.24))
+            parts.append(
+                f'<div style="position:absolute;left:{b["x0"]*100:.3f}%;top:{b["y0"]*100:.3f}%;'
+                f'width:{(b["x1"]-b["x0"])*100:.3f}%;height:{(b["y1"]-b["y0"])*100:.3f}%;'
+                f'font-size:{fs:.1f}px;line-height:1.25;overflow:hidden;color:#1D2B27">{t}</div>'
+            )
+        zh_page = "".join(parts)
     html = (tmpl.replace("__H__", str(height))
                 .replace("__B64__", b64)
                 .replace("__OVERLAYS__", "".join(overlays))
                 .replace("__ZH__", zh_html or "（点“翻译本页”后这里显示译文）")
+                .replace("__RATIO__", ratio)
+                .replace("__ZH_PAGE__", zh_page)
                 .replace("__START__", str(int(scale)))
                 .replace("__TRANS__", json.dumps(trans, ensure_ascii=False)))
     components.html(html, height=height + 40, scrolling=False)
@@ -629,7 +694,14 @@ def render_reader(api_key, pages):
     block_trans = bt.get((file, page, lang), [])
 
     if png:
-        reader_pane(png, blocks, block_trans, page_zh, height=780)
+        psize = st.session_state.setdefault("page_size_cache", {}).get((file, page))
+        if psize is None and raw:
+            try:
+                psize = page_size(raw, page)
+            except Exception:
+                psize = (612.0, 792.0)
+            st.session_state["page_size_cache"][(file, page)] = psize
+        reader_pane(png, blocks, block_trans, page_zh, height=780, page_wh=psize)
         st.caption(f"{file} · 第 {page} 页")
     else:
         st.info("这一页没有原始 PDF 图像。重新建立索引后会保存原始文件。")
