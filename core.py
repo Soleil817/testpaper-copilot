@@ -995,6 +995,59 @@ def rank_candidates(items, existing_ids, terms, limit: int = 5):
     return out[:limit]
 
 
+def find_related(query: str, chunks=None, limit: int = 5, max_results: int = 12):
+    """给一篇种子论文，自动找 5 篇相关：定位 → 抽词 → 再检索 → 过滤排序。"""
+    import types
+
+    steps = []
+    try:
+        seeds = arxiv_search(query, max_results=5)
+    except Exception as exc:
+        return {"steps": [f"调用 arXiv 失败：{exc}"], "seed": None, "items": [], "terms": []}
+    if not seeds:
+        return {"steps": [f"arXiv 没搜到「{query}」，换个关键词或直接贴 ID"], 
+                "seed": None, "items": [], "terms": []}
+
+    seed = seeds[0]
+    steps.append(f"先定位最匹配的一篇：{seed['id']}")
+
+    probe = types.SimpleNamespace(text=f"{seed['title']} {seed['summary']}")
+    terms = extract_topic_terms([probe], limit=6)
+    if not terms:
+        return {"steps": steps + ["这篇论文里没抽出可用英文术语"], "seed": seed,
+                "items": [], "terms": []}
+    steps.append("从它的标题和摘要抽主题词：" + "、".join(terms[:4]))
+
+    q2 = " AND ".join(f'all:"{t}"' for t in terms[:2])
+    steps.append(f"用主题词再检索：{q2}")
+    try:
+        raw = list(arxiv_search(q2, max_results=max_results))
+    except Exception as exc:
+        steps.append(f"再用主题词检索失败：{exc}")
+        raw = []
+
+    if len(raw) < limit:
+        q3 = " OR ".join(f'all:"{t}"' for t in terms[:3])
+        steps.append(f"结果不够，放宽为：{q3}")
+        try:
+            raw += list(arxiv_search(q3, max_results=max_results))
+        except Exception:
+            pass
+
+    existing = _library_ids(chunks or []) | {seed["id"].split("v")[0]}
+    seen, uniq = set(), []
+    for it in raw:
+        aid = it["id"].split("v")[0]
+        if aid in existing or aid in seen:
+            continue
+        seen.add(aid)
+        uniq.append(it)
+
+    items = rank_candidates(uniq, existing, terms, limit=limit)
+    steps.append(f"过滤掉种子和已在库的，按命中度排序，推荐 {len(items)} 篇")
+    return {"steps": steps, "seed": seed, "items": items[:limit], "terms": terms}
+
+
 def plan_related(chunks, max_results: int = 10, limit: int = 5):
     """一次“自主规划”：抽主题词 → 调 arXiv → 过滤 → 排序，并返回每一步。"""
     terms = extract_topic_terms(chunks, limit=8)

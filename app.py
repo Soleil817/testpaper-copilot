@@ -14,7 +14,7 @@ from core import (
     verify_answer, find_duplicate_groups, diff_versions, format_diff, expand_hits,
     arxiv_search, download_arxiv_pdf, render_page_png, search_multi, plan_related,
     load_history, record_history, with_first_page, rewrite_query, ensure_all_files,
-    expand_compare, suggest_questions, extract_blocks, translate_blocks,
+    expand_compare, suggest_questions, extract_blocks, translate_blocks, find_related,
 )
 from graph_utils import build_citation_svg
 
@@ -122,103 +122,55 @@ def _add_arxiv_item(r, key_prefix="arxiv"):
     st.rerun()
 
 
-def render_arxiv():
-    """模块四：调用 arXiv 公开 API 检索并入库（工具调用入口）。"""
-    c1, c2 = st.columns([3, 1])
-    query = c1.text_input(
-        "关键词 / arXiv ID", key="arxiv_q",
-        placeholder="例如 2305.04764，或 LLM test generation",
-    )
-    num = c2.number_input("条数", 1, 10, 5, key="arxiv_n")
-
-    if st.button("搜索 arXiv", key="arxiv_search_btn"):
-        try:
-            with st.spinner("正在调用 arXiv API…"):
-                results = arxiv_search(query, int(num))
-        except Exception as exc:
-            st.error(f"检索失败：{exc}")
-        else:
-            st.session_state["arxiv_results"] = results
-            if not results:
-                st.info("没有结果，换个关键词，或直接贴 arXiv ID。")
-
-    results = st.session_state.get("arxiv_results") or []
-    for r in results:
-        with st.expander(f"{r['id']} · {r['title'][:70]}"):
-            st.markdown(f"**作者**：{r['authors'] or '—'}")
-            st.caption(f"发布：{r['published']}　PDF：{r['pdf_url']}")
-            st.write(r["summary"][:700])
-            if r["github"]:
-                st.success(f"检测到开源代码（复现性较好）：{r['github']}")
-            else:
-                st.caption("摘要里没有 GitHub 链接，复现性需要人工确认。")
-
-            if st.button("下载并加入文献库", key=f"arxiv_add_{r['id']}"):
-                _add_arxiv_item(r)
-
-    hist = load_history(5)
-    if hist:
-        st.divider()
-        with st.expander(f"最近使用（{len(hist)}/5 条）", expanded=False):
-            for h in hist:
-                c1, c2 = st.columns([5, 1])
-                c1.markdown(f"**{h['id']}** · {h['title'][:60]}")
-                c1.caption(f"使用时间：{h.get('used_at', '—')}　"
-                           f"https://arxiv.org/abs/{h['id']}")
-                if h.get("pdf_url") and c2.button("再次入库", key=f"hist_{h['id']}"):
-                    _add_arxiv_item(h)
-            st.caption("只保留最近 5 条；同一篇重复使用只留最新一次。")
-
-
 def render_agent(chunks):
-    """轻量 Agent：自己决定查什么、查完怎么筛，并把过程摊开给评委看。"""
-    st.markdown("**自己搜**：输入关键词或 arXiv ID，直接查 arXiv")
-    mc1, mc2 = st.columns([4, 1])
-    mq = mc1.text_input("关键词", key="agent_manual_q", label_visibility="collapsed",
-                        placeholder="例如 LLM test generation 或 2305.04764")
-    if mc2.button("搜索", key="agent_manual_go") and mq.strip():
-        with st.spinner("正在检索 arXiv…"):
+    """文献检索与推荐（Agent）：搜一篇，自动给 5 篇相关，并摊开每一步。"""
+    st.markdown("**搜一篇论文**：标题、关键词或 arXiv ID 都行，它会自动找 5 篇相关的")
+    c1, c2 = st.columns([4, 1])
+    q = c1.text_input("搜索", key="agent_q", label_visibility="collapsed",
+                      placeholder="例如 Attention Is All You Need，或 1706.03762")
+    go = c2.button("找相关论文", key="agent_go")
+    if go and q.strip():
+        with st.spinner("Agent 正在定位、抽词、再检索…"):
             try:
-                res = arxiv_search(mq.strip(), 5)
+                res = find_related(q.strip(), chunks)
             except Exception as exc:
                 st.error(f"检索失败：{exc}")
-                res = []
-        st.session_state["agent_manual_results"] = res
-    for r in st.session_state.get("agent_manual_results") or []:
-        with st.expander(f"{r['id']} · {r['title'][:70]}"):
-            st.caption(f"{r['authors'] or '—'}　{r['published']}")
-            st.write(r["summary"][:400])
-            if st.button("加入文献库", key=f"manual_add_{r['id']}"):
-                _add_arxiv_item(r, "manual")
-    st.divider()
-    if st.button("让 Agent 自己找相关论文", key="agent_go"):
-        with st.spinner("Agent 正在规划…"):
-            try:
-                plan = plan_related(chunks, max_results=10, limit=5)
-            except Exception as exc:
-                st.error(f"规划失败：{exc}")
-                plan = None
-        if plan:
-            st.session_state["agent_plan"] = plan
+                res = None
+        if res:
+            st.session_state["agent_res"] = res
+    elif go:
+        st.warning("先输入论文标题、关键词或 arXiv ID。")
 
-    plan = st.session_state.get("agent_plan")
-    if not plan:
+    res = st.session_state.get("agent_res")
+    if not res:
         return
 
-    st.markdown("**规划过程**")
-    for i, step in enumerate(plan["steps"], start=1):
+    st.markdown("**Agent 的执行过程**")
+    for i, step in enumerate(res.get("steps", []), start=1):
         st.markdown(f"{i}. {step}")
-    if plan.get("terms"):
-        st.caption("主题词：" + "、".join(plan["terms"]))
 
-    for it in plan.get("items", []):
+    seed = res.get("seed")
+    if seed:
+        with st.expander(f"种子论文：{seed['id']} · {seed['title'][:64]}", expanded=True):
+            st.caption(f"{seed['authors'] or '—'}　{seed['published']}")
+            st.write(seed["summary"][:500])
+            if st.button("把这篇也加入文献库", key=f"seed_add_{seed['id']}"):
+                _add_arxiv_item(seed, "seed")
+
+    items = res.get("items") or []
+    if not items:
+        st.info("没有找到相关论文，换个关键词试试。")
+        return
+
+    st.markdown(f"**推荐 {len(items)} 篇相关论文**")
+    for it in items:
         with st.expander(f"{it['id']} · {it['title'][:70]}"):
-            st.markdown(f"**推荐理由**：标题/摘要命中 {'、'.join(it['hits'])}")
+            st.markdown(f"**为什么相关**：标题/摘要命中 {'、'.join(it['hits'])}")
             st.caption(f"{it['authors'] or '—'}　{it['published']}")
-            st.write(it["summary"][:600])
+            st.write(it["summary"][:450])
             if it.get("github"):
                 st.success(f"开源：{it['github']}")
-            if st.button("下载并加入文献库", key=f"agent_add_{it['id']}"):
+            if st.button("下载并加入文献库", key=f"rel_add_{it['id']}"):
                 _add_arxiv_item(it)
 
 
@@ -424,53 +376,57 @@ def render_qa(api_key, chunks, top_k, compare, retrieval):
             )
 
 
-def zoomable_image(png_bytes, zoom: int = 100, height: int = 760,
-                   blocks=None, trans=None):
-    """原文页 + 段落浮层：滚轮缩放、拖动平移、悬停/按住显示该段译文。"""
+def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 780):
+    """左原文、右译文同框：滚轮缩放两边一起放大，按住拖动平移。"""
     b64 = base64.b64encode(png_bytes).decode("ascii")
     blocks = blocks or []
     trans = trans or []
 
     overlays = []
     for i, b in enumerate(blocks):
-        left = b["x0"] * 100
-        top = b["y0"] * 100
-        width = (b["x1"] - b["x0"]) * 100
-        hgt = (b["y1"] - b["y0"]) * 100
         overlays.append(
-            f'<div class="blk" data-i="{i}" style="left:{left:.3f}%;top:{top:.3f}%;'
-            f'width:{width:.3f}%;height:{hgt:.3f}%"></div>'
+            f'<div class="blk" data-i="{i}" style="left:{b["x0"]*100:.3f}%;'
+            f'top:{b["y0"]*100:.3f}%;width:{(b["x1"]-b["x0"])*100:.3f}%;'
+            f'height:{(b["y1"]-b["y0"])*100:.3f}%"></div>'
         )
-    overlays_html = "".join(overlays)
 
     tmpl = """<div style="font-family: sans-serif">
   <div id="wrap" style="height:__H__px;overflow:auto;border:1px solid #E3DCCB;
-       border-radius:10px;background:#fff;padding:8px;cursor:grab">
-    <div id="stage" style="position:relative;width:__Z__%;margin:0 auto">
-      <img id="pg" src="data:image/png;base64,__B64__" style="width:100%;display:block">
-      __OVERLAYS__
+       border-radius:10px;background:#fff;padding:10px;cursor:grab">
+    <div id="stage" style="display:flex;gap:18px;width:__Z__%;align-items:flex-start">
+      <div style="flex:0 0 56%;position:relative">
+        <img id="pg" src="data:image/png;base64,__B64__" style="width:100%;display:block">
+        __OVERLAYS__
+      </div>
+      <div id="zh" style="flex:1;font-size:14px;line-height:1.85;color:#1D2B27;
+           white-space:pre-wrap;min-width:260px">__ZH__</div>
     </div>
   </div>
   <div id="tip" style="position:fixed;display:none;max-width:420px;z-index:99;
        background:#0B3D33;color:#fff;padding:8px 10px;border-radius:8px;
        font-size:13px;line-height:1.5;box-shadow:0 6px 18px rgba(0,0,0,.25)"></div>
   <div style="font-size:12px;color:#6F7C76;margin-top:6px">
-    滚轮缩放　·　按住拖动平移　·　鼠标停在段落上或按住不放，看该段译文
+    滚轮缩放（原文和译文一起放大）　·　按住拖动平移　·　鼠标停在段落上看该段译文
   </div>
 </div>
 <script>
   const wrap = document.getElementById('wrap');
   const stage = document.getElementById('stage');
+  const zh = document.getElementById('zh');
   const tip = document.getElementById('tip');
   const TRANS = __TRANS__;
   let scale = __Z__;
   let dragging = false, startX = 0, startY = 0, startLeft = 0, startTop = 0;
   let pressed = false;
 
+  function applyScale() {
+    stage.style.width = scale + '%';
+    zh.style.fontSize = (14 * scale / 100).toFixed(1) + 'px';
+  }
+
   function placeTip(ev) {
     const pad = 12;
-    let x = ev.clientX + pad;
-    let y = ev.clientY + pad;
+    let x = ev.clientX + pad, y = ev.clientY + pad;
     const w = tip.offsetWidth, h = tip.offsetHeight;
     if (x + w > window.innerWidth - 8) x = ev.clientX - w - pad;
     if (y + h > window.innerHeight - 8) y = ev.clientY - h - pad;
@@ -480,8 +436,7 @@ def zoomable_image(png_bytes, zoom: int = 100, height: int = 760,
 
   function showTip(el, ev) {
     const i = Number(el.dataset.i);
-    const zh = TRANS[i];
-    tip.textContent = zh || '（点“翻译本页”后，这里显示该段译文）';
+    tip.textContent = TRANS[i] || '（先点“翻译本页”，这里显示该段译文）';
     tip.style.display = 'block';
     placeTip(ev);
   }
@@ -505,22 +460,15 @@ def zoomable_image(png_bytes, zoom: int = 100, height: int = 760,
     });
     el.addEventListener('mouseup', function () { pressed = false; });
   });
-  window.addEventListener('mouseup', function () {
-    if (pressed) return;
-    tip.style.display = 'none';
-    document.querySelectorAll('.blk').forEach(function (el) {
-      el.style.background = 'transparent';
-    });
-  });
 
   wrap.addEventListener('wheel', function (e) {
     e.preventDefault();
-    scale = Math.min(400, Math.max(40, scale + (e.deltaY < 0 ? 10 : -10)));
-    stage.style.width = scale + '%';
+    scale = Math.min(300, Math.max(50, scale + (e.deltaY < 0 ? 10 : -10)));
+    applyScale();
   }, { passive: false });
 
   wrap.addEventListener('mousedown', function (e) {
-    if (e.target !== wrap) return;
+    if (e.target !== wrap && e.target.tagName !== 'IMG') return;
     dragging = true;
     startX = e.clientX; startY = e.clientY;
     startLeft = wrap.scrollLeft; startTop = wrap.scrollTop;
@@ -537,17 +485,19 @@ def zoomable_image(png_bytes, zoom: int = 100, height: int = 760,
   });
 </script>
 """
+    zh_html = (page_zh or "").replace("&", "&amp;").replace("<", "&lt;")
     html = (tmpl.replace("__H__", str(height))
-                .replace("__Z__", str(int(zoom)))
+                .replace("__Z__", "100")
                 .replace("__B64__", b64)
-                .replace("__OVERLAYS__", overlays_html)
+                .replace("__OVERLAYS__", "".join(overlays))
+                .replace("__ZH__", zh_html or "（点“翻译本页”后这里显示译文）")
                 .replace("__TRANS__", json.dumps(trans, ensure_ascii=False)))
     components.html(html, height=height + 40, scrolling=False)
 
 
 def render_reader(api_key, pages):
-    """模块三：左原文版式、右译文的按页联动阅读。"""
-    st.subheader("阅读器：左侧原版式，右侧译文（按页联动）")
+    """模块三：左原文、右译文同框；缩放拖动时两边一起动。"""
+    st.subheader("阅读器：左边原文，右边译文，缩放同步")
 
     if not pages:
         st.info("先上传论文并建立索引。")
@@ -576,62 +526,59 @@ def render_reader(api_key, pages):
         st.session_state["reader_page"] = page_nums[idx + 1]
         st.rerun()
     c3.caption(f"第 {page} / {len(page_nums)} 页")
-    mode = c4.radio("右侧显示", ["译文", "原文", "对照"], horizontal=True, key="reader_mode")
-    lang = st.selectbox("译文语言", ["中文", "English", "한국어", "日本語"], key="reader_lang")
+    with c4:
+        with st.popover("翻译本页"):
+            lang = st.radio("译文语言", ["中文", "English", "한국어", "日本語"],
+                            horizontal=True, key="reader_lang")
+            go = st.button("开始翻译", key="reader_trans_go")
+        c4.caption(f"当前语言：{st.session_state.get('reader_lang', '中文')}")
 
-    left, right = st.columns([1, 1])
-    with left:
-        raw = (st.session_state.get("pdf_bytes") or {}).get(file)
-        png = render_page_png(raw, page, dpi=180)
-        blocks = []
-        if raw:
-            bkey = (file, page)
-            bcache = st.session_state.setdefault("block_cache", {})
-            if bkey not in bcache:
-                try:
-                    bcache[bkey] = extract_blocks(raw, page)
-                except Exception:
-                    bcache[bkey] = []
-            blocks = bcache.get(bkey) or []
-        bt = st.session_state.get("trans_blocks") or {}
-        block_trans = bt.get((file, page, st.session_state.get("reader_lang", "中文")), [])
-        if png:
-            zoomable_image(png, 100, height=760, blocks=blocks, trans=block_trans)
-            st.caption(f"{file} · 第 {page} 页（滚轮缩放；鼠标停在段落上看译文）")
+    raw = (st.session_state.get("pdf_bytes") or {}).get(file)
+    png = render_page_png(raw, page, dpi=180) if raw else None
+
+    blocks = []
+    if raw:
+        bkey = (file, page)
+        bcache = st.session_state.setdefault("block_cache", {})
+        if bkey not in bcache:
+            try:
+                bcache[bkey] = extract_blocks(raw, page)
+            except Exception:
+                bcache[bkey] = []
+        blocks = bcache.get(bkey) or []
+
+    page_text = next((p.text for p in pages if p.file == file and p.page == page), "")
+    cache = st.session_state.setdefault("trans_cache", {})
+    key = (file, page, lang)
+    page_zh = cache.get(key, "")
+
+    if go:
+        if not api_key.strip():
+            st.warning("左侧先填 DeepSeek API Key。")
+        elif not page_text.strip():
+            st.warning("这一页没有可翻译的文字。")
         else:
-            st.info("这一页没有原始 PDF 图像。重新建立索引后会保存原始文件；"
-                    "新上传或从 arXiv 入库的论文都有图。")
+            with st.spinner(f"正在翻译成{lang}…"):
+                try:
+                    page_zh = translate_text(api_key, page_text[:5000], target=lang)
+                    cache[key] = page_zh
+                    block_texts = [b["text"] for b in blocks]
+                    if block_texts:
+                        store = st.session_state.setdefault("trans_blocks", {})
+                        store[(file, page, lang)] = translate_blocks(
+                            api_key, block_texts, target=lang)
+                except Exception as exc:
+                    st.error(f"翻译失败：{exc}")
+            st.rerun()
 
-    with right:
-        page_text = next((p.text for p in pages if p.file == file and p.page == page), "")
-        if mode in ("原文", "对照"):
-            st.markdown("**原文**")
-            st.text(page_text[:3000])
-        if mode in ("译文", "对照"):
-            st.markdown("**译文**")
-            if "trans_cache" not in st.session_state:
-                st.session_state["trans_cache"] = {}
-            cache = st.session_state["trans_cache"]
-            key = (file, page, lang)
-            if key in cache:
-                st.markdown(cache[key])
-            elif st.button("翻译本页（会缓存）", key="reader_trans"):
-                if not api_key.strip():
-                    st.warning("左侧先填 DeepSeek API Key。")
-                else:
-                    with st.spinner("翻译中…"):
-                        try:
-                            cache[key] = translate_text(api_key, page_text[:5000], target=lang)
-                            block_texts = [b["text"] for b in blocks]
-                            if block_texts:
-                                store = st.session_state.setdefault("trans_blocks", {})
-                                store[(file, page, lang)] = translate_blocks(
-                                    api_key, block_texts, target=lang)
-                        except Exception as exc:
-                            st.error(f"翻译失败：{exc}")
-                    st.rerun()
-            else:
-                st.caption("点“翻译本页”生成；同一页只翻一次，翻回来直接看缓存。")
+    bt = st.session_state.get("trans_blocks") or {}
+    block_trans = bt.get((file, page, lang), [])
+
+    if png:
+        reader_pane(png, blocks, block_trans, page_zh, height=780)
+        st.caption(f"{file} · 第 {page} 页")
+    else:
+        st.info("这一页没有原始 PDF 图像。重新建立索引后会保存原始文件。")
 
 
 def render_graph(pages):
@@ -788,12 +735,8 @@ if build:
                 f"索引完成：{len(files)} 篇论文，{len(all_pages)} 页，{n_chunks} 个原文段。"
             )
 
-with st.expander("arXiv 检索入库（工具调用）", expanded=False):
-    render_arxiv()
-
-if st.session_state.get("chunks"):
-    with st.expander("Agent 规划：相关论文推荐", expanded=False):
-        render_agent(st.session_state["chunks"])
+with st.expander("文献检索与推荐（Agent）", expanded=False):
+    render_agent(st.session_state.get("chunks") or [])
 
 if "stats" in st.session_state:
     stats = st.session_state["stats"]
