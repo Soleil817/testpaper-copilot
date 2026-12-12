@@ -364,6 +364,51 @@ def render_qa(api_key, chunks, top_k, compare, retrieval):
             )
 
 
+def _format_translation(blocks, trans):
+    """按原文的段落/分栏/标题层级，把译文排成相近的版式。"""
+    import statistics
+
+    pairs = [(b, t) for b, t in zip(blocks or [], trans or []) if (t or "").strip()]
+    if not pairs:
+        return "", False
+
+    def esc(x):
+        return (x or "").replace("&", "&amp;").replace("<", "&lt;").replace("\n", " ")
+
+    heights = [b["y1"] - b["y0"] for b, _ in pairs]
+    med = statistics.median(heights) if heights else 0.02
+
+    # 通栏元素（标题、大图、表格）不参与分栏判断，单独排在顶部
+    full = [(b, t) for b, t in pairs if (b["x1"] - b["x0"]) > 0.6]
+    body = [(b, t) for b, t in pairs if (b["x1"] - b["x0"]) <= 0.6]
+    # 真双栏：既有明显只占左半的块，也有明显只占右半的块
+    left = [(b, t) for b, t in body if b["x1"] <= 0.52]
+    right = [(b, t) for b, t in body if b["x0"] >= 0.48]
+    two_col = len(left) >= 3 and len(right) >= 3
+    if not two_col:
+        left, right = [], []
+
+    def render(items):
+        items = sorted(items, key=lambda x: x[0]["y0"])
+        out = []
+        for b, t in items:
+            h = b["y1"] - b["y0"]
+            if h > med * 1.7 and len(t) <= 80:
+                out.append(f'<p style="font-size:15px;font-weight:700;margin:10px 0 4px">{esc(t)}</p>')
+            else:
+                out.append(f'<p style="margin:0 0 8px;text-align:justify">{esc(t)}</p>')
+        return "".join(out)
+
+    head = render(full)
+    if two_col:
+        html = (head + '<div style="display:flex;gap:14px;align-items:flex-start">'
+                f'<div style="flex:1;min-width:0">{render(left)}</div>'
+                f'<div style="flex:1;min-width:0">{render(right)}</div></div>')
+    else:
+        html = head + render(body)
+    return html, two_col
+
+
 def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 780, scale: int = 100, page_wh=None):
     """左原文、右译文两个独立框；滚轮缩放时两边同步放大。"""
     b64 = base64.b64encode(png_bytes).decode("ascii")
@@ -532,7 +577,11 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
   });
 </script>
 """
-    zh_html = (page_zh or "").replace("&", "&amp;").replace("<", "&lt;")
+    styled, two_col = _format_translation(blocks, trans)
+    if styled:
+        zh_html = styled
+    else:
+        zh_html = (page_zh or "").replace("&", "&amp;").replace("<", "&lt;")
 
     ratio = ""
     zh_page = zh_html
