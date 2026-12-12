@@ -4,7 +4,6 @@
 import os
 import base64
 import json
-import json
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -228,37 +227,26 @@ def render_qa(api_key, chunks, top_k, compare, retrieval):
     )
     scoped = chunks if scope == "全部论文" else [c for c in chunks if c.file == scope]
 
-    sug_cache = st.session_state.setdefault("suggest_cache", {})
-    sug_file = scope if scope != "全部论文" else files[0]
-    if sug_file not in sug_cache:
-        if api_key.strip():
-            with st.spinner("正在按论文内容生成示例问题…"):
-                try:
-                    sug_cache[sug_file] = suggest_questions(api_key, chunks, sug_file)
-                except Exception:
-                    sug_cache[sug_file] = []
+    if st.button("生成论文问题（3–4 个）", key="gen_questions"):
+        if not api_key.strip():
+            st.warning("左侧先填 DeepSeek API Key。")
         else:
-            sug_cache[sug_file] = []
+            with st.spinner("正在读论文、生成问题…"):
+                try:
+                    target = scope if scope != "全部论文" else files[0]
+                    st.session_state["suggest_list"] = suggest_questions(api_key, chunks, target)
+                except Exception as exc:
+                    st.session_state["suggest_list"] = []
+                    st.error(f"生成失败：{exc}")
 
-    suggestions = sug_cache.get(sug_file) or []
-    if suggestions:
-        st.caption("根据这篇论文生成的问题，点一下直接问：")
-        cols = st.columns(2)
-        for i, q in enumerate(suggestions):
-            if cols[i % 2].button(q, key=f"sug_{sug_file}_{i}"):
+    suggest_list = st.session_state.get("suggest_list") or []
+    if suggest_list:
+        st.caption("点一个直接提问：")
+        for i, q in enumerate(suggest_list):
+            if st.button(q, key=f"sug_btn_{i}"):
                 st.session_state["qa_question"] = q
                 st.session_state["qa_auto"] = True
                 st.rerun()
-    else:
-        with st.expander("可以问什么？点开看示例"):
-            st.markdown(
-                """
-- 这篇论文要解决的核心问题是什么？给出页码。
-- 论文用了哪些数据集和评价指标？给出页码。
-- 论文提出的方法的关键步骤是什么？给出页码。
-- 论文的局限或威胁效度是什么？给出页码。
-                """
-            )
 
     question = st.text_input(
         "问论文里的问题",
@@ -377,7 +365,7 @@ def render_qa(api_key, chunks, top_k, compare, retrieval):
 
 
 def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 780):
-    """左原文、右译文同框：滚轮缩放两边一起放大，按住拖动平移。"""
+    """左原文、右译文两个独立框；滚轮缩放时两边同步放大。"""
     b64 = base64.b64encode(png_bytes).decode("ascii")
     blocks = blocks or []
     trans = trans or []
@@ -391,31 +379,35 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
         )
 
     tmpl = """<div style="font-family: sans-serif">
-  <div id="wrap" style="height:__H__px;overflow:auto;border:1px solid #E3DCCB;
-       border-radius:10px;background:#fff;padding:10px;cursor:grab">
-    <div id="stage" style="display:flex;gap:18px;width:__Z__%;align-items:flex-start">
-      <div style="flex:0 0 56%;position:relative">
+  <div style="display:flex;gap:12px;align-items:flex-start">
+    <div id="leftBox" class="pane" style="flex:1;height:__H__px;overflow:auto;
+         border:1px solid #E3DCCB;border-radius:10px;background:#fff;padding:8px;cursor:grab">
+      <div id="stage" style="position:relative;width:100%">
         <img id="pg" src="data:image/png;base64,__B64__" style="width:100%;display:block">
         __OVERLAYS__
       </div>
-      <div id="zh" style="flex:1;font-size:14px;line-height:1.85;color:#1D2B27;
-           white-space:pre-wrap;min-width:260px">__ZH__</div>
+    </div>
+    <div id="rightBox" class="pane" style="flex:1;height:__H__px;overflow:auto;
+         border:1px solid #E3DCCB;border-radius:10px;background:#fff;padding:12px">
+      <div id="zh" style="font-size:14px;line-height:1.85;color:#1D2B27;
+           white-space:pre-wrap">__ZH__</div>
     </div>
   </div>
   <div id="tip" style="position:fixed;display:none;max-width:420px;z-index:99;
        background:#0B3D33;color:#fff;padding:8px 10px;border-radius:8px;
        font-size:13px;line-height:1.5;box-shadow:0 6px 18px rgba(0,0,0,.25)"></div>
   <div style="font-size:12px;color:#6F7C76;margin-top:6px">
-    滚轮缩放（原文和译文一起放大）　·　按住拖动平移　·　鼠标停在段落上看该段译文
+    滚轮缩放：原文和译文一起放大　·　按住左图拖动平移　·　鼠标停在段落上看该段译文
   </div>
 </div>
 <script>
-  const wrap = document.getElementById('wrap');
+  const leftBox = document.getElementById('leftBox');
+  const rightBox = document.getElementById('rightBox');
   const stage = document.getElementById('stage');
   const zh = document.getElementById('zh');
   const tip = document.getElementById('tip');
   const TRANS = __TRANS__;
-  let scale = __Z__;
+  let scale = 100;
   let dragging = false, startX = 0, startY = 0, startLeft = 0, startTop = 0;
   let pressed = false;
 
@@ -423,6 +415,14 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
     stage.style.width = scale + '%';
     zh.style.fontSize = (14 * scale / 100).toFixed(1) + 'px';
   }
+
+  function onWheel(e) {
+    e.preventDefault();
+    scale = Math.min(300, Math.max(50, scale + (e.deltaY < 0 ? 10 : -10)));
+    applyScale();
+  }
+  leftBox.addEventListener('wheel', onWheel, { passive: false });
+  rightBox.addEventListener('wheel', onWheel, { passive: false });
 
   function placeTip(ev) {
     const pad = 12;
@@ -461,33 +461,26 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
     el.addEventListener('mouseup', function () { pressed = false; });
   });
 
-  wrap.addEventListener('wheel', function (e) {
-    e.preventDefault();
-    scale = Math.min(300, Math.max(50, scale + (e.deltaY < 0 ? 10 : -10)));
-    applyScale();
-  }, { passive: false });
-
-  wrap.addEventListener('mousedown', function (e) {
-    if (e.target !== wrap && e.target.tagName !== 'IMG') return;
+  leftBox.addEventListener('mousedown', function (e) {
+    if (e.target !== leftBox && e.target.id !== 'stage' && e.target.tagName !== 'IMG') return;
     dragging = true;
     startX = e.clientX; startY = e.clientY;
-    startLeft = wrap.scrollLeft; startTop = wrap.scrollTop;
-    wrap.style.cursor = 'grabbing';
+    startLeft = leftBox.scrollLeft; startTop = leftBox.scrollTop;
+    leftBox.style.cursor = 'grabbing';
   });
   window.addEventListener('mouseup', function () {
     dragging = false;
-    wrap.style.cursor = 'grab';
+    leftBox.style.cursor = 'grab';
   });
-  wrap.addEventListener('mousemove', function (e) {
+  leftBox.addEventListener('mousemove', function (e) {
     if (!dragging) return;
-    wrap.scrollLeft = startLeft - (e.clientX - startX);
-    wrap.scrollTop = startTop - (e.clientY - startY);
+    leftBox.scrollLeft = startLeft - (e.clientX - startX);
+    leftBox.scrollTop = startTop - (e.clientY - startY);
   });
 </script>
 """
     zh_html = (page_zh or "").replace("&", "&amp;").replace("<", "&lt;")
     html = (tmpl.replace("__H__", str(height))
-                .replace("__Z__", "100")
                 .replace("__B64__", b64)
                 .replace("__OVERLAYS__", "".join(overlays))
                 .replace("__ZH__", zh_html or "（点“翻译本页”后这里显示译文）")
@@ -497,7 +490,6 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
 
 def render_reader(api_key, pages):
     """模块三：左原文、右译文同框；缩放拖动时两边一起动。"""
-    st.subheader("阅读器：左边原文，右边译文，缩放同步")
 
     if not pages:
         st.info("先上传论文并建立索引。")
@@ -657,17 +649,6 @@ def render_writing(api_key, chunks):
 # ---------------- sidebar ----------------
 with st.sidebar:
     st.header("设置")
-    with st.expander("评测成绩（30 题，可复现）", expanded=False):
-        st.markdown(
-            "| 指标 | 结果 |\n|---|---|\n"
-            "| 答案正确率 | 26/30（86.7%） |\n"
-            "| 拒答正确率 | 7/7 |\n"
-            "| 引用通过率 | 93.2%（69/74） |\n"
-            "| 平均支撑度 | 0.85 |\n"
-            "| 检索命中率 | 17/19 |\n"
-        )
-        st.caption("题目、日志与计分脚本在提交包 03_评测材料，可一键复算。")
-
     api_key = st.text_input(
         "DeepSeek API Key",
         value=default_key(),
@@ -740,10 +721,6 @@ with st.expander("文献检索与推荐（Agent）", expanded=False):
 
 if "stats" in st.session_state:
     stats = st.session_state["stats"]
-    c1, c2, c3 = st.columns(3)
-    c1.metric("论文", stats["files"])
-    c2.metric("有文字的页", stats["pages"])
-    c3.metric("原文段", stats["chunks"])
     if stats["empty"]:
         st.warning(
             f"有 {stats['empty']} 页没有读到文字，可能是扫描件。"
