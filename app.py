@@ -382,7 +382,7 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
   <div style="display:flex;gap:12px;align-items:flex-start">
     <div style="flex:1">
       <input id="hscroll" type="range" min="0" max="0" value="0" step="1"
-             style="width:100%;margin:0 0 6px 0;accent-color:#0F6E5E">
+             style="width:100%;margin:0 0 6px 0;accent-color:#0F6E5E;display:none">
       <div id="leftBox" class="pane" style="height:__H__px;overflow:auto;
          border:1px solid #E3DCCB;border-radius:10px;background:#fff;padding:8px;cursor:grab">
       <div id="stage" style="position:relative;width:100%">
@@ -393,7 +393,7 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
     </div>
     <div id="rightBox" class="pane" style="flex:1;height:__H__px;overflow:auto;
          border:1px solid #E3DCCB;border-radius:10px;background:#fff;padding:12px">
-      <div id="zh" style="font-size:14px;line-height:1.85;color:#1D2B27;
+      <div id="zh" style="width:100%;font-size:14px;line-height:1.85;color:#1D2B27;transform-origin:top left;
            white-space:pre-wrap">__ZH__</div>
     </div>
   </div>
@@ -421,8 +421,9 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
   applyScale();
 
   function applyScale() {
-    stage.style.width = scale + '%';
-    zh.style.fontSize = (14 * scale / 100).toFixed(1) + 'px';
+    const k = (scale / 100).toFixed(3);
+    stage.style.zoom = k;
+    zh.style.zoom = k;
     setTimeout(updateBar, 30);
   }
 
@@ -475,6 +476,7 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
     const max = Math.max(0, leftBox.scrollWidth - leftBox.clientWidth);
     hbar.max = max;
     hbar.value = Math.min(leftBox.scrollLeft, max);
+    hbar.style.display = max > 4 ? 'block' : 'none';
   }
   hbar.addEventListener('input', function () {
     leftBox.scrollLeft = Number(hbar.value);
@@ -570,8 +572,9 @@ def render_reader(api_key, pages):
         st.session_state["reader_page"] = page_nums[idx + 1]
         st.rerun()
     with c3:
-        jump = st.number_input("跳到第几页", min_value=min(page_nums), max_value=max(page_nums),
-                               value=page, step=1)
+        _j1, _j2 = st.columns([1, 1])
+        jump = _j1.number_input("跳到第几页", min_value=min(page_nums), max_value=max(page_nums),
+                                value=page, step=1)
         if jump != page:
             target = jump if jump in page_nums else min(page_nums, key=lambda x: abs(x - jump))
             st.session_state["reader_page"] = target
