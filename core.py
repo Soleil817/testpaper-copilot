@@ -612,6 +612,31 @@ def ask_deepseek(api_key: str, question: str, chunks, model: str = "deepseek-cha
     return _chat(api_key, system, user, model=model, temperature=0.1, max_tokens=1200)
 
 
+def suggest_questions(api_key: str, pages, file: str,
+                      model: str = "deepseek-chat"):
+    """按论文内容生成 3-4 个可点击的问题；生成失败返回空列表。"""
+    picked = [p for p in pages if p.file == file][:3]
+    if not picked:
+        return []
+    ctx = "\n\n".join(f"第{p.page}页：{p.text[:900]}" for p in picked)
+    system = (
+        "你是论文阅读助手。根据给定论文，提出 3-4 个读者最可能问、且这篇论文里确实有答案的问题。"
+        "覆盖研究问题、方法、实验设置或指标、结论或局限中的至少三类。"
+        "每个问题单独一行，以“- ”开头，中文，不超过 30 字；不要编号、不要解释。"
+    )
+    try:
+        raw = _chat(api_key, system, f"论文：{file}\n\n{ctx}",
+                    model=model, temperature=0.3, max_tokens=320)
+    except Exception:
+        return []
+    out = []
+    for line in (raw or "").splitlines():
+        q = line.strip().lstrip("-•· ").strip()
+        if 6 <= len(q) <= 60 and q not in out:
+            out.append(q)
+    return out[:4]
+
+
 def translate_text(api_key: str, text: str, target: str = "中文",
                    model: str = "deepseek-chat") -> str:
     system = (
@@ -1052,6 +1077,59 @@ def ask_deepseek_stream(api_key: str, question: str, chunks, compare: bool = Fal
             body = resp.text[:200]
             raise RuntimeError(f"API 返回 {resp.status_code}：{body}")
         yield from iter_sse_content(resp.iter_lines(decode_unicode=True))
+
+
+def extract_blocks(pdf_bytes: bytes, page_no: int, min_chars: int = 18,
+                   max_blocks: int = 40):
+    """取某页的段落块与归一化坐标，供前端做"悬停出译文"的浮层。"""
+    import fitz
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        if page_no < 1 or page_no > doc.page_count:
+            return []
+        pg = doc[page_no - 1]
+        w, h = pg.rect.width, pg.rect.height
+        out = []
+        for b in pg.get_text("blocks"):
+            x0, y0, x1, y1, text = b[0], b[1], b[2], b[3], b[4]
+            t = clean_text(text)
+            if len(t) < min_chars:
+                continue
+            out.append({
+                "text": t,
+                "x0": max(0.0, x0 / w), "y0": max(0.0, y0 / h),
+                "x1": min(1.0, x1 / w), "y1": min(1.0, y1 / h),
+            })
+        return out[:max_blocks]
+    finally:
+        doc.close()
+
+
+def translate_blocks(api_key: str, texts, target: str = "中文",
+                     model: str = "deepseek-chat"):
+    """一次调用翻译整页的多个段落，返回与输入等长的列表。"""
+    import json as _json
+    import re as _re
+
+    if not texts:
+        return []
+    numbered = "\n".join(f"[{i + 1}] {t[:600]}" for i, t in enumerate(texts))
+    system = (
+        "你是学术论文翻译助手。输入是若干带编号的段落，请逐段翻译成目标语言，"
+        "保留公式、专有名词、引用编号；只输出 JSON 对象，键是编号字符串，值是译文，"
+        "不要解释，不要 Markdown 代码块。"
+    )
+    raw = _chat(api_key, system, f"目标语言：{target}\n\n{numbered}",
+                model=model, temperature=0.2, max_tokens=3000)
+    m = _re.search(r"\{.*\}", raw or "", _re.S)
+    if not m:
+        return []
+    try:
+        data = _json.loads(m.group(0))
+    except Exception:
+        return []
+    return [str(data.get(str(i + 1), "")) for i in range(len(texts))]
 
 
 def render_page_png(pdf_bytes: bytes, page: int, dpi: int = 110) -> bytes:
