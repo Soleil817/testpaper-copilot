@@ -364,7 +364,7 @@ def render_qa(api_key, chunks, top_k, compare, retrieval):
             )
 
 
-def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 780):
+def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 780, scale: int = 100):
     """左原文、右译文两个独立框；滚轮缩放时两边同步放大。"""
     b64 = base64.b64encode(png_bytes).decode("ascii")
     blocks = blocks or []
@@ -407,7 +407,7 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
   const zh = document.getElementById('zh');
   const tip = document.getElementById('tip');
   const TRANS = __TRANS__;
-  let scale = 100;
+  let scale = __START__;
   let dragging = false, startX = 0, startY = 0, startLeft = 0, startTop = 0;
   let pressed = false;
 
@@ -471,6 +471,23 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
   leftBox.addEventListener('scroll', function () { sync(leftBox, rightBox); });
   rightBox.addEventListener('scroll', function () { sync(rightBox, leftBox); });
 
+  let panMode = false, lastX = 0, lastY = 0, hasLast = false;
+  leftBox.addEventListener('dblclick', function (e) {
+    e.preventDefault();
+    panMode = !panMode;
+    hasLast = false;
+    leftBox.style.cursor = panMode ? 'move' : 'grab';
+    leftBox.style.outline = panMode ? '2px dashed #0F6E5E' : 'none';
+  });
+  leftBox.addEventListener('mousemove', function (e) {
+    if (!panMode) return;
+    if (!hasLast) { lastX = e.clientX; lastY = e.clientY; hasLast = true; return; }
+    leftBox.scrollLeft -= (e.clientX - lastX);
+    leftBox.scrollTop -= (e.clientY - lastY);
+    lastX = e.clientX; lastY = e.clientY;
+  });
+  leftBox.addEventListener('mouseleave', function () { hasLast = false; });
+
   leftBox.addEventListener('mousedown', function (e) {
     if (e.target !== leftBox && e.target.id !== 'stage' && e.target.tagName !== 'IMG') return;
     if (e.target.tagName === 'IMG' && scale < 200) { scale = 200; applyScale(); }
@@ -495,6 +512,7 @@ def reader_pane(png_bytes, blocks=None, trans=None, page_zh="", height: int = 78
                 .replace("__B64__", b64)
                 .replace("__OVERLAYS__", "".join(overlays))
                 .replace("__ZH__", zh_html or "（点“翻译本页”后这里显示译文）")
+                .replace("__START__", str(int(scale)))
                 .replace("__TRANS__", json.dumps(trans, ensure_ascii=False)))
     components.html(html, height=height + 40, scrolling=False)
 
@@ -528,7 +546,14 @@ def render_reader(api_key, pages):
     if c2.button("下一页 →", key="reader_next", disabled=idx == len(page_nums) - 1):
         st.session_state["reader_page"] = page_nums[idx + 1]
         st.rerun()
-    c3.caption(f"第 {page} / {len(page_nums)} 页")
+    with c3:
+        jump = st.number_input("跳到第几页", min_value=min(page_nums), max_value=max(page_nums),
+                               value=page, step=1)
+        if jump != page:
+            target = jump if jump in page_nums else min(page_nums, key=lambda x: abs(x - jump))
+            st.session_state["reader_page"] = target
+            st.rerun()
+        st.caption(f"第 {page} / {len(page_nums)} 页")
     with c4:
         with st.popover("翻译本页"):
             lang = st.radio("译文语言", ["中文", "English", "한국어", "日本語"],
@@ -578,7 +603,16 @@ def render_reader(api_key, pages):
     block_trans = bt.get((file, page, lang), [])
 
     if png:
-        reader_pane(png, blocks, block_trans, page_zh, height=780)
+        zc1, zc2, zc3, _sp = st.columns([1, 1, 1, 4])
+        if zc1.button("放大", key="zoom_in"):
+            st.session_state["reader_scale"] = min(300, st.session_state.get("reader_scale", 100) + 50)
+        if zc2.button("缩小", key="zoom_out"):
+            st.session_state["reader_scale"] = max(50, st.session_state.get("reader_scale", 100) - 50)
+        if zc3.button("复位", key="zoom_reset"):
+            st.session_state["reader_scale"] = 100
+        cur_scale = st.session_state.get("reader_scale", 100)
+        _sp.caption(f"原文缩放 {cur_scale}%（双击左图可快速切换 100%/200%）")
+        reader_pane(png, blocks, block_trans, page_zh, height=780, scale=cur_scale)
         st.caption(f"{file} · 第 {page} 页")
     else:
         st.info("这一页没有原始 PDF 图像。重新建立索引后会保存原始文件。")
